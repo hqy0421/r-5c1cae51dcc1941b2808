@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { resolve as filesystemPath } from "node:path";
 import { pathToFileURL } from "node:url";
 import { drawing, hit, previous } from "../drawings/catalog.ts";
-import { prepare, manifest, evidenceIndex } from "../release/package.ts";
+import { prepare, manifest, evidenceView } from "../release/package.ts";
 import { Store, StaleGeneration } from "./store.ts";
 import type { Command, Seed } from "./store.ts";
 
@@ -73,11 +73,21 @@ export function createApp(file: string) {
           return json(res, 200, { parts: hit(found, [Number(coords[0]), Number(coords[1])],
             new Set(searchParams.getAll("layer"))) });
         }
-        const packagePath = /^\/api\/releases\/([a-f\d]{64})(\/evidence)?$/.exec(pathname);
-        if (packagePath) {
-          const record = state.packages.find(pkg => pkg.id === packagePath[1]);
+        const releasePath = /^\/api\/releases\/([a-f\d]{64})(\/evidence)?(?:\/(.+))?$/.exec(pathname);
+        if (releasePath) {
+          const [, packageId, evidenceSegment, itemPath] = releasePath;
+          const record = state.packages.find(pkg => pkg.id === packageId);
           if (!record) return json(res, 404, { error: "Release not found" });
-          if (packagePath[2]) return json(res, 200, evidenceIndex(record));
+          if (evidenceSegment) {
+            const rows = evidenceView(record);
+            const at = itemPath ? decodeURIComponent(itemPath) : searchParams.get("at");
+            if (at) {
+              const row = rows.find(candidate => candidate.at === at);
+              if (!row) return json(res, 404, { error: "Evidence entry not found" });
+              return json(res, 200, row);
+            }
+            return json(res, 200, rows);
+          }
           return json(res, 200, record, { "Content-Disposition": `attachment; filename="sheetverdict-${record.id.slice(0, 12)}.json"` });
         }
       } else if (req.method === "POST" && commands.has(pathname)) {

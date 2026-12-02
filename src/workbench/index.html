@@ -58,9 +58,42 @@
       <section aria-labelledby="release-heading" class="panel">
         <h2 id="release-heading">Issued packages</h2>
         <ul id="archive"></ul>
-        <div id="evidence"></div>
+        <p class="muted small">Open a package&rsquo;s evidence to compare the released geometry with the original edition that formed each conclusion.</p>
       </section>
     </aside>
   </main>
+
+  <div id="evidence-modal" class="modal" aria-hidden="true">
+    <div class="modal-scrim" data-ev-close></div>
+    <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="ev-heading">
+      <header class="modal-header">
+        <div>
+          <h2 id="ev-heading">Review basis evidence</h2>
+          <p id="ev-package-meta" class="muted small"></p>
+        </div>
+        <button id="ev-close" type="button" aria-label="Close evidence viewer">Close</button>
+      </header>
+      <div class="evidence-body">
+        <nav class="evidence-list" aria-label="Evidence components" id="ev-list"></nav>
+        <section class="evidence-detail" aria-label="Component basis comparison">
+          <div class="ev-legend" id="ev-legend"></div>
+          <svg id="ev-plan" viewBox="0 0 200 130" role="img"
+               aria-label="Published edition and conclusion-forming original edition overlaid in shared site coordinates">
+            <defs>
+              <pattern id="ev-grid" width="10" height="10" patternUnits="userSpaceOnUse">
+                <path d="M 10 0 L 0 0 0 10" fill="none" stroke="#28414f" stroke-width=".22"/>
+              </pattern>
+            </defs>
+            <rect id="ev-grid-plane" width="200" height="130" fill="url(#ev-grid)"/>
+            <g id="ev-published"></g>
+            <g id="ev-basis"></g>
+          </svg>
+          <div id="ev-missing" class="ev-warning" hidden></div>
+          <div id="ev-conclusion" class="ev-card"></div>
+          <div id="ev-refs" class="ev-card"></div>
+        </section>
+      </div>
+    </div>
+  </div>
 </body>
 </html>

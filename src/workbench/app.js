@@ -228,23 +228,248 @@ function renderArchive() {
     const path = `/api/releases/${record.id}`;
     const download = node("a", "Download");
     download.href = path;
-    const inspect = node("button", "Evidence");
-    inspect.addEventListener("click", async () => {
-      try {
-        const rows = await request(`${path}/evidence`);
-        const list = document.createElement("ul");
-        for (const row of rows) {
-          const refs = row.references.length ? ` · references ${row.references.join(", ")}` : "";
-          list.append(node("li", `${row.at} · source ${row.basis ?? "unavailable"}${refs}`));
-        }
-        el("evidence").replaceChildren(node("h3", `Evidence · ${record.id.slice(0, 12)}`), list);
-      } catch (error) {
-        say(error.message, true);
-      }
-    });
+    const inspect = node("button", "View basis evidence");
+    inspect.type = "button";
+    inspect.addEventListener("click", () => { void openEvidence(record, inspect); });
     item.append(document.createElement("br"), detail, document.createElement("br"), download, inspect);
     return item;
   }));
+}
+
+/* ---- Frozen package evidence viewer: published edition vs conclusion original ---- */
+let evidenceRows = [];
+let evidenceRecord = null;
+let evidenceAt = null;
+let evidenceOpener = null;
+
+function closeEvidence() {
+  el("evidence-modal").classList.remove("open");
+  el("evidence-modal").setAttribute("aria-hidden", "true");
+  document.body.style.overflow = "";
+  evidenceOpener?.focus?.();
+  evidenceOpener = null;
+}
+
+async function openEvidence(record, opener) {
+  evidenceOpener = opener ?? null;
+  try {
+    const rows = await request(`/api/releases/${record.id}/evidence`);
+    evidenceRecord = record;
+    evidenceRows = Array.isArray(rows) ? rows : [];
+    evidenceAt = evidenceRows.some(row => row.at === evidenceAt) ? evidenceAt : (evidenceRows[0]?.at ?? null);
+    el("ev-package-meta").textContent =
+      `Package ${record.id.slice(0, 12)} · issued ${record.issuedAt} · generation ${record.generation} · ${record.sheets.join(" · ")}`;
+    el("evidence-modal").classList.add("open");
+    el("evidence-modal").setAttribute("aria-hidden", "false");
+    document.body.style.overflow = "hidden";
+    renderEvidenceList();
+    renderEvidenceDetail();
+    el("ev-close").focus();
+  } catch (error) {
+    say(error.message, true);
+  }
+}
+
+function selectEvidence(at) {
+  if (!evidenceRows.some(row => row.at === at)) return;
+  evidenceAt = at;
+  renderEvidenceList();
+  renderEvidenceDetail();
+}
+
+function renderEvidenceList() {
+  const list = el("ev-list");
+  list.replaceChildren();
+  for (const row of evidenceRows) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "ev-item";
+    button.setAttribute("aria-pressed", String(row.at === evidenceAt));
+    const atLine = node("span", row.at);
+    atLine.className = "ev-item-at";
+    button.append(atLine);
+    const basisLine = node("span", `Basis · ${row.basis ?? "no frozen conclusion"}`);
+    basisLine.className = "ev-item-basis";
+    button.append(basisLine);
+    const badges = document.createElement("span");
+    badges.className = "ev-badges";
+    if (row.basisDetail?.geometry) {
+      badges.append(evidenceBadge("Dual geometry", "ev-badge ok"));
+    } else if (row.basisDetail?.missing) {
+      badges.append(evidenceBadge(
+        `Missing ${row.basisDetail.missing.sheet}/${row.basisDetail.missing.edition}`, "ev-badge missing"));
+    }
+    badges.append(evidenceBadge(
+      `${row.referenceTargets.length} reference${row.referenceTargets.length === 1 ? "" : "s"}`, "ev-badge"));
+    button.append(badges);
+    button.addEventListener("click", () => selectEvidence(row.at));
+    list.append(button);
+  }
+}
+
+function evidenceBadge(text, className) {
+  const badge = node("span", text);
+  badge.className = className;
+  return badge;
+}
+
+function evidencePolygon(group, geometry, variant) {
+  const polygon = document.createElementNS(svgNS, "polygon");
+  polygon.setAttribute("points", geometry.siteOutline.map(point => point.join(",")).join(" "));
+  if (variant === "published") {
+    const color = geometry.color || "#75ddd1";
+    polygon.setAttribute("stroke", color);
+    polygon.setAttribute("fill", `${color}${Math.round(0x26).toString(16).padStart(2, "0")}`);
+  } else {
+    polygon.setAttribute("stroke", "#ffb454");
+    polygon.setAttribute("fill", "none");
+  }
+  const title = document.createElementNS(svgNS, "title");
+  title.textContent = `${variant === "published" ? "Published release" : "Conclusion-forming original"} · ${geometry.label} — ${geometry.sheet}/${geometry.edition}/${geometry.component}`;
+  polygon.append(title);
+  group.append(polygon);
+}
+
+function renderEvidencePlan(row) {
+  const publishedGroup = el("ev-published");
+  const basisGroup = el("ev-basis");
+  publishedGroup.replaceChildren();
+  basisGroup.replaceChildren();
+  const published = row.published;
+  const basis = row.basisDetail?.geometry ?? null;
+  evidencePolygon(publishedGroup, published, "published");
+  if (basis) evidencePolygon(basisGroup, basis, "basis");
+  const points = [published.siteOutline, ...(basis ? [basis.siteOutline] : [])].flat();
+  const [left, top, width, height] = bounds(points);
+  el("ev-plan").setAttribute("viewBox", [left, top, width, height].join(" "));
+  for (const [name, value] of Object.entries({ x: left, y: top, width, height })) {
+    el("ev-grid-plane").setAttribute(name, value);
+  }
+  return Boolean(basis && basis.fingerprint === published.fingerprint);
+}
+
+function renderEvidenceLegend(row, aligned) {
+  const legend = el("ev-legend");
+  legend.replaceChildren();
+
+  const pubItem = document.createElement("span");
+  pubItem.className = "ev-legend-item";
+  const pubSwatch = document.createElement("span");
+  pubSwatch.className = "ev-swatch";
+  pubItem.append(pubSwatch, node("span",
+    `Published edition · ${row.published.label} (${row.published.sheet}/${row.published.edition}/${row.published.component})`));
+  legend.append(pubItem);
+
+  const basis = row.basisDetail;
+  if (basis?.geometry) {
+    const original = basis.geometry;
+    const item = document.createElement("span");
+    item.className = "ev-legend-item";
+    const swatch = document.createElement("span");
+    swatch.className = "ev-swatch basis";
+    item.append(swatch, node("span",
+      `Conclusion original · ${original.label} (${original.sheet}/${original.edition}/${original.component})`));
+    legend.append(item);
+    if (aligned) {
+      const note = node("p", "The published and original outlines coincide in the same construction (site) coordinates — their site fingerprints match, so the dashed original sits exactly on the released geometry.");
+      note.className = "ev-align";
+      note.style.flexBasis = "100%";
+      note.style.margin = "0";
+      legend.append(note);
+    }
+  } else {
+    const item = document.createElement("span");
+    item.className = "ev-legend-item";
+    const swatch = document.createElement("span");
+    swatch.className = "ev-swatch missing";
+    const edition = basis?.missing ? `${basis.missing.sheet}/${basis.missing.edition}` : (row.basis ?? "unknown edition");
+    item.append(swatch, node("span", `Conclusion original · graphics missing from package (${edition})`));
+    legend.append(item);
+  }
+}
+
+function renderEvidenceMissing(row) {
+  const box = el("ev-missing");
+  const missing = row.basisDetail?.missing;
+  if (row.basisDetail?.geometry || !missing) {
+    box.hidden = true;
+    box.replaceChildren();
+    return;
+  }
+  box.hidden = false;
+  box.replaceChildren();
+  box.append(node("strong", "Missing basis edition graphics. "));
+  box.append(document.createTextNode("This package does not contain the complete vector graphics for edition "));
+  const editionCode = document.createElement("code");
+  editionCode.textContent = `${missing.sheet}/${missing.edition}`;
+  box.append(editionCode);
+  box.append(document.createTextNode(
+    ` (component ${missing.component}). The original conclusion and its precise references below remain frozen and readable; use the list to browse every other evidence entry.`));
+}
+
+function renderEvidenceConclusion(row) {
+  const card = el("ev-conclusion");
+  card.replaceChildren();
+  card.append(node("h3", "Frozen conclusion"));
+  const conclusion = row.conclusion;
+  const basisTarget = row.basisDetail?.target ?? row.target;
+  if (!conclusion) {
+    card.append(node("p", "No review conclusion is frozen for this evidence entry."));
+    return;
+  }
+  const badge = node("span", conclusion.decision);
+  badge.className = `ev-decision${conclusion.decision === "revise" ? " revise" : ""}`;
+  const meta = node("p", `Review #${conclusion.serial} · conclusion address ${basisTarget.sheet}/${basisTarget.edition}/${basisTarget.component}`);
+  meta.className = "ev-conclusion-meta";
+  const note = node("p", `“${conclusion.note}”`);
+  const fingerprint = node("p", `Frozen geometry fingerprint ${conclusion.fingerprint.slice(0, 20)}…`);
+  fingerprint.className = "ev-conclusion-meta";
+  card.append(badge, meta, note, fingerprint);
+}
+
+function renderEvidenceRefs(row) {
+  const card = el("ev-refs");
+  card.replaceChildren();
+  card.append(node("h3", `Precise references · ${row.referenceTargets.length}`));
+  if (!row.referenceTargets.length) {
+    card.append(node("p", "This component carries no reference addresses."));
+    return;
+  }
+  const inPackage = new Set(evidenceRows.map(item => item.at));
+  const list = document.createElement("ul");
+  for (const ref of row.referenceTargets) {
+    const at = address(ref);
+    const item = document.createElement("li");
+    item.append(node("code", at));
+    if (inPackage.has(at)) {
+      const jump = node("button", "Open that evidence");
+      jump.type = "button";
+      jump.className = "ev-ref-jump";
+      jump.addEventListener("click", () => selectEvidence(at));
+      const state = node("span", " · included in this package");
+      state.className = "ev-ref-state";
+      item.append(jump, state);
+    } else {
+      const state = node("span", " · exact address frozen with the package");
+      state.className = "ev-ref-state";
+      item.append(state);
+    }
+    list.append(item);
+  }
+  card.append(list);
+}
+
+function renderEvidenceDetail() {
+  const row = evidenceRows.find(item => item.at === evidenceAt) ?? evidenceRows[0];
+  if (!row) return;
+  evidenceAt = row.at;
+  const aligned = renderEvidencePlan(row);
+  renderEvidenceLegend(row, aligned);
+  renderEvidenceMissing(row);
+  renderEvidenceConclusion(row);
+  renderEvidenceRefs(row);
+  const activeButton = el("ev-list").querySelector(`.ev-item[aria-pressed="true"]`);
+  activeButton?.scrollIntoView?.({ block: "nearest" });
 }
 
 async function refresh() {
@@ -311,6 +536,11 @@ el("review").addEventListener("submit", event => {
   }, "Conclusion recorded.", () => { el("review").elements.note.value = ""; });
 });
 el("issue").addEventListener("click", () => { void write("issue", {}, "Review package issued."); });
+el("ev-close").addEventListener("click", closeEvidence);
+el("evidence-modal").querySelector("[data-ev-close]").addEventListener("click", closeEvidence);
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && el("evidence-modal").classList.contains("open")) closeEvidence();
+});
 el("import-file").addEventListener("change", async event => {
   const [file] = event.target.files;
   if (!file) return;
